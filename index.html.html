@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>চলন্তিকা বাস — Live Tracker</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; margin: 0; background: #f3f6f8; color: #111827; }
+    header { background: #0f766e; color: #fff; padding: 14px 16px; }
+    header h1 { margin: 0; font-size: 20px; }
+    header small { opacity: .92; display: block; margin-top: 4px; }
+    .container { max-width: 920px; margin: 16px auto; padding: 0 12px; display: grid; gap: 14px; }
+    .card { background: #fff; border-radius: 12px; padding: 14px; box-shadow: 0 2px 8px rgba(0,0,0,.06); }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; justify-content: space-between; }
+    #map { height: 320px; border-radius: 10px; margin-top: 12px; }
+    .pill { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; background: #ecfdf5; color: #065f46; }
+    button, input, select { font-family: inherit; border-radius: 8px; border: 1px solid #d1d5db; padding: 9px 12px; }
+    button { border: none; cursor: pointer; font-weight: 600; }
+    .btn-primary { background: #0f766e; color: #fff; }
+    .btn-danger { background: #dc2626; color: #fff; }
+    .btn-muted { background: #e5e7eb; color: #111827; }
+    .btn-call { background: #1d4ed8; color: #fff; text-decoration: none; padding: 9px 12px; border-radius: 8px; font-weight: 600; font-size: 14px; }
+    .stop { display: flex; justify-content: space-between; align-items: center; padding: 10px 6px; border-bottom: 1px solid #e5e7eb; }
+    .stop:last-child { border-bottom: none; }
+    .notice-box { background: #fffbeb; border-left: 4px solid #f59e0b; padding: 10px 12px; border-radius: 8px; margin-top: 10px; }
+    .admin-panel { display: none; margin-top: 12px; padding-top: 12px; border-top: 1px dashed #cbd5e1; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>চলন্তিকা বাস পরিবার — Live Tracker</h1>
+    <small>Departure: 07:30 AM | Route: Gulistan → Hatirjheel</small>
+  </header>
+
+  <div class="container">
+    <!-- Live Status & Map -->
+    <div class="card">
+      <div class="row">
+        <div>
+          <strong>Live GPS:</strong> <span id="gpsText">Waiting...</span>
+          <span id="seatBadge" class="pill" style="margin-left:6px;">Seat: Unknown</span>
+        </div>
+        <div class="row" style="gap:6px;">
+          <button class="btn-muted" onclick="toggleAdmin()">Driver / CR Panel</button>
+          <a class="btn-call" href="tel:01855333402">Call Admin</a>
+          <a class="btn-call" href="tel:01759315967">Call Helper</a>
+        </div>
+      </div>
+
+      <div class="notice-box">
+        <strong>Notice:</strong> <span id="noticeText">No active notice yet.</span>
+      </div>
+
+      <div id="map"></div>
+
+      <div id="adminPanel" class="admin-panel">
+        <div class="grid-2">
+          <input id="pinInput" type="password" placeholder="PIN (default: 1234)" />
+          <select id="seatSelect">
+            <option value="Seat Available">Seat Available</option>
+            <option value="Standing">Standing</option>
+            <option value="Full">Full</option>
+          </select>
+        </div>
+        <div class="grid-2">
+          <input id="noticeInput" type="text" placeholder="Notice likho (e.g. Malibagh-e jaam, 10 min late)" />
+          <button class="btn-primary" onclick="updateStatusOnly()">Update Notice & Seat</button>
+        </div>
+        <div class="row" style="margin-top:10px; justify-content:flex-start; gap:8px;">
+          <button class="btn-primary" onclick="startGPS()">Start Live GPS</button>
+          <button class="btn-danger" onclick="stopGPS()">Stop GPS</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Stoppage List -->
+    <div class="card">
+      <input id="searchStop" type="text" placeholder="Stoppage khujo (e.g. Malibagh, Rampura, Hatirjheel)..." oninput="renderStops()" style="width:100%; box-sizing:border-box;" />
+      <div id="stopList" style="margin-top:8px;"></div>
+    </div>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+    import { getDatabase, ref, set, update, onValue } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+
+    const firebaseConfig = {
+      apiKey: "AIzaSyB6usx1K1TkvLau3ncxrLTX_I6FhU1fV28",
+      authDomain: "cholontika-bus.firebaseapp.com",
+      databaseURL: "https://cholontika-bus-default-rtdb.firebaseio.com",
+      projectId: "cholontika-bus",
+      storageBucket: "cholontika-bus.firebasestorage.app",
+      messagingSenderId: "718970930790",
+      appId: "1:718970930790:web:3bfd57f6c9f9009fe7cfa7",
+      measurementId: "G-MBD7L046DD"
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const db = getDatabase(app);
+    const busRef = ref(db, "cholontika/live");
+
+    const DRIVER_PIN = "1234"; // Pore change kore nio
+
+    const stops = [
+      { name: "Gulistan Zero Point (গুলিস্তান জিরো পয়েন্ট)", eta: "07:30 AM", lat: 23.7279, lng: 90.4106 },
+      { name: "Bijoynagar (বিজয়নগর)", eta: "07:31 AM", lat: 23.7365, lng: 90.4136 },
+      { name: "Kakrail (কাকরাইল)", eta: "07:33 AM", lat: 23.7385, lng: 90.4120 },
+      { name: "Central Police Hospital (কেন্দ্রীয় পুলিশ হাসপাতাল)", eta: "07:34 AM", lat: 23.7418, lng: 90.4129 },
+      { name: "Shahjahanpur Flyover (শাহজাহানপুর ফ্লাইওভার)", eta: "07:36 AM", lat: 23.7460, lng: 90.4190 },
+      { name: "Khilgaon Police Fari (খিলগাঁও পুলিশ ফাঁড়ি)", eta: "07:37 AM", lat: 23.7485, lng: 90.4235 },
+      { name: "Malibagh (মালিবাগ)", eta: "07:40 AM", lat: 23.7534, lng: 90.4126 },
+      { name: "Abul Hotel (আবুল হোটেল)", eta: "07:43 AM", lat: 23.7575, lng: 90.4098 },
+      { name: "Rampura Bazar (রামপুরা বাজার)", eta: "07:46 AM", lat: 23.7618, lng: 90.4215 },
+      { name: "Hatirjheel (হাতিরঝিল)", eta: "07:49 AM", lat: 23.7665, lng: 90.4165 }
+    ];
+
+    const map = L.map("map").setView([23.748, 90.415], 13);
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { attribution: "© OpenStreetMap" }).addTo(map);
+    L.polyline(stops.map(s => [s.lat, s.lng]), { color: "#0f766e", weight: 4 }).addTo(map);
+    stops.forEach(s => L.circleMarker([s.lat, s.lng], { radius: 5 }).addTo(map).bindPopup(`${s.name} — ${s.eta}`));
+
+    const busMarker = L.marker([stops[0].lat, stops[0].lng]).addTo(map).bindPopup("চলন্তিকা বাস");
+    let watchId = null;
+
+    window.renderStops = function () {
+      const q = document.getElementById("searchStop").value.toLowerCase();
+      const filtered = stops.filter(s => s.name.toLowerCase().includes(q));
+      document.getElementById("stopList").innerHTML = filtered.map((s, i) => `
+        <div class="stop">
+          <div><strong>${i + 1}. ${s.name}</strong></div>
+          <span class="pill">${s.eta}</span>
+        </div>
+      `).join("");
+    };
+
+    window.toggleAdmin = function () {
+      const el = document.getElementById("adminPanel");
+      el.style.display = el.style.display === "block" ? "none" : "block";
+    };
+
+    function checkPin() {
+      const pin = document.getElementById("pinInput").value.trim();
+      if (pin !== DRIVER_PIN) {
+        alert("Bhul PIN! Default PIN: 1234");
+        return false;
+      }
+      return true;
+    }
+
+    window.updateStatusOnly = async function () {
+      if (!checkPin()) return;
+      const notice = document.getElementById("noticeInput").value.trim() || "On schedule";
+      const seat = document.getElementById("seatSelect").value;
+      await update(busRef, { notice, seat, updatedAt: Date.now() });
+      alert("Notice & Seat update hoyeche!");
+    };
+
+    window.startGPS = function () {
+      if (!checkPin()) return;
+      if (!navigator.geolocation) return alert("Ei device-e GPS support kore na");
+      if (watchId !== null) return alert("GPS already running");
+
+      watchId = navigator.geolocation.watchPosition(
+        async (pos) => {
+          const { latitude: lat, longitude: lng } = pos.coords;
+          const seat = document.getElementById("seatSelect").value;
+          const notice = document.getElementById("noticeInput").value.trim() || "Live tracking active";
+          await set(busRef, { lat, lng, seat, notice, active: true, updatedAt: Date.now() });
+        },
+        (err) => alert("GPS error: " + err.message),
+        { enableHighAccuracy: true, maximumAge: 5000 }
+      );
+      alert("Live GPS shuru hoyeche!");
+    };
+
+    window.stopGPS = async function () {
+      if (!checkPin()) return;
+      if (watchId !== null) {
+        navigator.geolocation.clearWatch(watchId);
+        watchId = null;
+      }
+      await update(busRef, { active: false, updatedAt: Date.now() });
+      alert("GPS bondho kora hoyeche.");
+    };
+
+    onValue(busRef, (snap) => {
+      const data = snap.val();
+      if (!data) return;
+      if (typeof data.lat === "number" && typeof data.lng === "number") {
+        busMarker.setLatLng([data.lat, data.lng]);
+        map.panTo([data.lat, data.lng]);
+        const agoSec = data.updatedAt ? Math.max(0, Math.round((Date.now() - data.updatedAt) / 1000)) : 0;
+        document.getElementById("gpsText").textContent = data.active
+          ? `Live (${agoSec}s age)`
+          : `Last seen (${agoSec}s age)`;
+      }
+      if (data.seat) document.getElementById("seatBadge").textContent = `Seat: ${data.seat}`;
+      if (data.notice) document.getElementById("noticeText").textContent = data.notice;
+    });
+
+    renderStops();
+  </script>
+</body>
+</html>
